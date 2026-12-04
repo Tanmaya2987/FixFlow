@@ -207,6 +207,7 @@ function TicketTable({
           <tr>
             <th>Ticket</th>
             <th>Title</th>
+            <th>Submitted by</th>
             <th>Status</th>
             <th>Priority</th>
             <th>Category</th>
@@ -228,6 +229,7 @@ function TicketTable({
               <tr key={id}>
                 <td>#{String(id ?? "—").slice(0, 8)}</td>
                 <td>{ticket.title || ticket.subject || "Untitled ticket"}</td>
+                <td>{ticket.customer_email || "Not provided"}</td>
                 <td>
                   {canUpdateStatus ? (
                     <select
@@ -379,6 +381,10 @@ function TicketDetails({
         <div>
           <span className="fx-detail-label">Ticket ID</span>
           <p>{id ?? "—"}</p>
+        </div>
+        <div>
+          <span className="fx-detail-label">Submitted by</span>
+          <p>{ticket.customer_email || "Not provided"}</p>
         </div>
         <div>
           <span className="fx-detail-label">Status</span>
@@ -1017,7 +1023,8 @@ export default function Dashboard({ onNavigate }) {
         action === "approve"
           ? `${companyName} has been approved.`
           : `${companyName}'s registration request has been rejected.`
-      );await loadOrganizationRequests();
+      );
+    await loadOrganizationRequests();
 
       if (action === "approve") {
         const companyData = await apiRequest("/tenants");
@@ -1335,7 +1342,6 @@ export default function Dashboard({ onNavigate }) {
 
   const employeeNames = buildEmployeeNames(employees);
   const showAssignee = role === "admin";
-
   const openCount = tickets.filter(
     (ticket) =>
       !["closed", "resolved"].includes(

@@ -171,6 +171,11 @@ class Ticket(Base):
     body: Mapped[str] = mapped_column(
         Text
     )
+    customer_email: Mapped[Optional[str]] = mapped_column(
+    String(255),
+    nullable=True,
+    index=True,
+    )
 
     status: Mapped[TicketStatus] = mapped_column(
         SAEnum(TicketStatus, name="ticket_status"),

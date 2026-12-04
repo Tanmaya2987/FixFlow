@@ -32,12 +32,14 @@ def validate_password_rules(password: str) -> str:
 class TicketCreate(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=1)
+    email:EmailStr
 
 
 class TicketUpdate(BaseModel):
     subject: Optional[str] = Field(default=None, min_length=3, max_length=200)
     body: Optional[str] = Field(default=None, min_length=1)
     status: Optional[TicketStatus] = None
+    reply: Optional[str] = Field(default=None, min_length=1)
 
 
 class TicketOut(BaseModel):
@@ -47,6 +49,7 @@ class TicketOut(BaseModel):
     tenant_id: uuid.UUID
     subject: str
     body: str
+    customer_email: Optional[str] = None
     status: TicketStatus
     reply: Optional[str] = None
     category: Optional[str] = None
