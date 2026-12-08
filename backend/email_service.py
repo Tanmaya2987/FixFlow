@@ -49,7 +49,7 @@ def send_invitation_email(
     """Send an invitation to join a company on FixFlow."""
 
     invitation_url = (
-        "http://localhost:5173/accept-invitation"
+        "https://urban-computing-machine-r4rjgp97r9pvc5j4w-5174.app.github.dev/accept-invitation"
         f"?token={invitation_token}"
     )
 
