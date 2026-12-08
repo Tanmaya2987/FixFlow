@@ -71,7 +71,7 @@ from rag_service import (
     reply_requires_internal_action,
     warmup_embedding_model,
 )
-from email_service import send_email
+
 # ==================================================
 # APPLICATION
 # ==================================================
@@ -138,14 +138,14 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-   allow_origins=[
+    allow_origins=[
         "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:5174",
-    "http://127.0.0.1:5174",
-    "http://localhost:8080",
-    "http://127.0.0.1:8080",
-    "*",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "*",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -1248,28 +1248,9 @@ def update_ticket(
         )
 
     updates = ticket_data.model_dump(exclude_unset=True)
-
     if current_user.role == UserRole.agent:
         updates.pop("assigned_to_id", None)
-
-    # Only an assigned agent can submit a customer-facing reply.
-    reply_changed = (
-        "reply" in updates
-        and updates["reply"] != ticket.reply
-    )
-
-    if reply_changed:
-        if current_user.role != UserRole.agent:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only agents can send customer replies",
-            )
-
-        if not ticket.customer_email:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Customer email address is missing",
-            )
+    # updates.pop("tenant_id", None)
 
     if updates.get("assigned_to_id") is not None:
         assignee = db.scalar(
@@ -1290,28 +1271,6 @@ def update_ticket(
 
     db.commit()
     db.refresh(ticket)
-
-    # Send the agent's reply after saving it successfully.
-    if reply_changed:
-        try:
-            send_email(
-                recipient=ticket.customer_email,
-                subject=f"Reply to your support ticket: {ticket.subject}",
-                body=(
-                    f"Hello,\n\n"
-                    f"Our support team has replied to your ticket.\n\n"
-                    f"Ticket: {ticket.subject}\n\n"
-                    f"Reply:\n{ticket.reply}\n\n"
-                    f"Regards,\n"
-                    f"FixFlow Support Team"
-                ),
-            )
-        except Exception:
-            import logging
-            logging.exception(
-                "Failed to email the customer for ticket %s",
-                ticket.id,
-            )
 
     return ticket
 

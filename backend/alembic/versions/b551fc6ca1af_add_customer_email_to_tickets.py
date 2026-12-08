@@ -32,4 +32,3 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_tickets_customer_email'), table_name='tickets')
     op.drop_column('tickets', 'customer_email')
     # ### end Alembic commands ###
-    
