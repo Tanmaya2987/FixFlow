@@ -1,27 +1,64 @@
-from sentence_transformers import SentenceTransformer
+import os
+import json
+import numpy as np
+from gradio_client import Client
 
-DEFAULT_MODEL = "sentence-transformers/all-mpnet-base-v2"
+
+MODEL_NAME = "BAAI/bge-m3"
 
 
 class EmbeddingService:
 
     def __init__(self):
-        self._models = {}
+        self._client = None
 
-    def _get(self, model_name=DEFAULT_MODEL):
-        if model_name not in self._models:
-            self._models[model_name] = SentenceTransformer(model_name)
+    def _get_client(self):
+        if self._client is None:
+            self._client = Client("AnshitaSachdeva/fixflow-bge-m3")
+        return self._client
 
-        return self._models[model_name]
+    def generate_embeddings(self, texts, model_name=MODEL_NAME):
 
-    def generate_embeddings(self, texts, model_name=DEFAULT_MODEL):
-        model = self._get(model_name)
+        api_key = os.getenv("BGE_API_KEY")
 
-        return model.encode(
-            texts,
-            convert_to_numpy=True,
-            normalize_embeddings=True
+        if not api_key:
+            raise ValueError("BGE_API_KEY is not configured.")
+
+        if isinstance(texts, str):
+            texts = [texts]
+
+        if not texts:
+            raise ValueError("At least one text is required.")
+
+        if model_name != MODEL_NAME:
+            raise ValueError(
+                f"Unsupported embedding model: {model_name}. "
+                f"Expected {MODEL_NAME}."
+            )
+
+        result = self._get_client().predict(
+            texts="\n".join(str(text) for text in texts),
+            api_key=api_key,
+            api_name="/embed"
         )
+
+        if isinstance(result, str):
+            result = json.loads(result)
+
+        if result.get("dimensions") != 1024:
+            raise ValueError("Unexpected embedding dimensions.")
+
+        embeddings = np.asarray(
+            result["embeddings"],
+            dtype=np.float32
+        )
+
+        if embeddings.shape != (len(texts), 1024):
+            raise ValueError(
+                f"Unexpected embedding shape: {embeddings.shape}"
+            )
+
+        return embeddings
 
 
 embedding_service = EmbeddingService()

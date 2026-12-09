@@ -5,19 +5,34 @@ import Dashboard from "./Dashboard";
 const API_BASE =
   import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
 
-function navigate(path) {
-  window.history.pushState({}, "", path);
+function navigate(path, replace = false) {
+  if (replace) {
+    window.history.replaceState({}, "", path);
+  } else {
+    window.history.pushState({}, "", path);
+  }
+
   window.dispatchEvent(new PopStateEvent("popstate"));
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function LinkButton({ to, className = "", children, ...props }) {
+function LinkButton({
+  to,
+  className = "",
+  children,
+  onClick,
+  ...props
+}) {
   return (
     <a
       href={to}
       className={className}
+      {...props}
       onClick={(event) => {
+        onClick?.(event);
+
         if (
+          event.defaultPrevented ||
           event.button !== 0 ||
           event.metaKey ||
           event.ctrlKey ||
@@ -30,7 +45,6 @@ function LinkButton({ to, className = "", children, ...props }) {
         event.preventDefault();
         navigate(to);
       }}
-      {...props}
     >
       {children}
     </a>
@@ -1215,6 +1229,13 @@ function RegisterPage() {
   );
 }
 
+// Where each role lands after signing in.
+const DASHBOARD_BY_ROLE = {
+  platform_admin: "/platform-dashboard",
+  admin: "/company-dashboard",
+  agent: "/employee-dashboard",
+};
+
 function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -1257,9 +1278,6 @@ function LoginPage() {
         throw new Error("The server did not return an access token.");
       }
 
-      localStorage.setItem("access_token", data.access_token);
-      localStorage.setItem("token_type", data.token_type || "bearer");
-
       const userResponse = await fetch(`${API_BASE}/auth/me`, {
         headers: {
           Authorization: `Bearer ${data.access_token}`,
@@ -1279,20 +1297,18 @@ function LoginPage() {
         throw new Error("The user details response does not contain a role.");
       }
 
-      const dashboardPaths = {
-        platform_admin: "/platform-dashboard",
-        admin: "/company-dashboard",
-        agent: "/employee-dashboard",
-      };
-
-      const destination = dashboardPaths[user.role];
+      const destination = DASHBOARD_BY_ROLE[user.role];
 
       if (!destination) {
         throw new Error(`Unsupported account role: ${user.role}`);
       }
 
+      // Only store the session once everything has been validated.
+      localStorage.setItem("access_token", data.access_token);
+      localStorage.setItem("token_type", data.token_type || "bearer");
       localStorage.setItem("user", JSON.stringify(user));
-      navigate(destination);
+
+      navigate(destination, true);
     } catch (error) {
       setMessageType("error");
       setMessage(
@@ -1571,26 +1587,68 @@ const DASHBOARD_PATHS = [
   "/employee-dashboard",
 ];
 
+// Pages that a signed-in user should never see.
+const PUBLIC_ONLY_PATHS = ["/", "/login", "/register"];
+
+function getAuth() {
+  try {
+    const token = localStorage.getItem("access_token");
+    const user = JSON.parse(localStorage.getItem("user") || "null");
+    return token && user?.role ? { token, user } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Returns the path the user should be redirected to, or null if the
+// current path is fine.
+function getRedirect(pathname) {
+  const auth = getAuth();
+  const home = auth ? DASHBOARD_BY_ROLE[auth.user.role] : null;
+
+  if (auth && home) {
+    if (PUBLIC_ONLY_PATHS.includes(pathname)) return home;
+    if (DASHBOARD_PATHS.includes(pathname) && pathname !== home) return home;
+  }
+
+  if (!auth && DASHBOARD_PATHS.includes(pathname)) return "/login";
+
+  return null;
+}
+
 export default function App() {
   const [pathname, setPathname] = useState(window.location.pathname);
 
   useEffect(() => {
-    const handleLocationChange = () => {
-      setPathname(window.location.pathname);
+    const sync = () => setPathname(window.location.pathname);
+
+    // Back/forward cache restores a page without re-running effects.
+    const handlePageShow = (event) => {
+      if (event.persisted) sync();
     };
 
-    window.addEventListener("popstate", handleLocationChange);
+    window.addEventListener("popstate", sync);
+    window.addEventListener("pageshow", handlePageShow);
 
     return () => {
-      window.removeEventListener("popstate", handleLocationChange);
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener("pageshow", handlePageShow);
     };
   }, []);
+
+  const redirectTo = getRedirect(pathname);
+
+  useEffect(() => {
+    if (redirectTo) navigate(redirectTo, true); // replace, never push
+  }, [redirectTo]);
 
   useEffect(() => {
     if (DASHBOARD_PATHS.includes(pathname)) {
       document.title = "Dashboard — FixFlow";
     }
   }, [pathname]);
+
+  if (redirectTo) return null; // avoid flashing the wrong page
 
   if (pathname === "/login") return <LoginPage />;
   if (pathname === "/register") return <RegisterPage />;

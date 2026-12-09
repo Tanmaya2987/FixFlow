@@ -1,11 +1,11 @@
 
 services:
-  backend:
+    backend:
     build: ./backend
     container_name: fixflow-backend
     restart: unless-stopped
-    environment:
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is not configured}
+    env_file:
+      - ./backend/.env
     ports:
       - "8000:8000"
 

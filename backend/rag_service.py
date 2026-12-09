@@ -1,12 +1,15 @@
 """
 FixFlow RAG service.
 
-- Preserves FixFlow's UUID-based tenant and document isolation.
-- Uses the original Colab generation prompt and context structure.
+- Preserves UUID-based tenant and document isolation.
+- Uses BAAI/bge-m3 through the remote Hugging Face Space.
+- Keeps Qdrant vectors at 1024 dimensions with cosine similarity.
+- Preserves the original generation prompt and context structure.
 - Keeps sources separate from the generated answer.
-- Uses BAAI/bge-m3 embeddings and Groq generation.
+- Uses Groq for answer generation and verification.
 """
 
+import json
 import logging
 import os
 import re
@@ -16,9 +19,9 @@ from typing import Any
 
 import numpy as np
 from dotenv import load_dotenv
+from gradio_client import Client
 from openai import OpenAI
 from qdrant_client import QdrantClient, models
-from sentence_transformers import SentenceTransformer
 
 from chunking import chunk_all
 from cleaning import clean_text
@@ -47,26 +50,28 @@ RAG_MODEL_NAME = os.getenv(
     "BAAI/bge-m3",
 )
 
+HF_SPACE_ID = "AnshitaSachdeva/fixflow-bge-m3"
+
 MIN_SCORE = float(os.getenv("RAG_MIN_SCORE", "0.45"))
 TOP_K = int(os.getenv("RAG_TOP_K", "5"))
 VECTOR_SIZE = 1024
 
-# Reasoning effort for the answer-writing call: "low", "medium" or "high".
-# "low" is much faster and is enough for answering from short passages.
-GENERATION_REASONING = os.getenv("RAG_GENERATION_REASONING", "low")
+GENERATION_REASONING = os.getenv(
+    "RAG_GENERATION_REASONING",
+    "low",
+)
 
 INSUFFICIENT_EVIDENCE = (
     "The provided documents do not contain enough information "
     "to answer this question."
 )
 
-# Replies that only tell the customer how to do something themselves
-# in the app are safe, unless they also promise staff work.
 APP_SELF_SERVICE_RE = re.compile(
     r"\byou\s+can\b[^.!?]{0,160}\b"
     r"(?:in|through|using)\s+(?:the\s+)?(?:mobile\s+)?app\b",
     re.IGNORECASE,
 )
+
 STAFF_ACTION_RE = re.compile(
     r"\b(?:we|our\s+(?:team|staff)|(?:bank|support)\s+team|"
     r"support\s+staff|an?\s+agent|an?\s+representative)\b"
@@ -74,13 +79,29 @@ STAFF_ACTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+
+# ============================================================
+# CONFIGURATION VALIDATION
+# ============================================================
+
 if not QDRANT_URL or not QDRANT_API_KEY:
     raise RuntimeError(
-        "QDRANT_URL and QDRANT_API_KEY must be set in .env"
+        "QDRANT_URL and QDRANT_API_KEY must be set."
     )
 
 if not GROQ_API_KEY:
-    raise RuntimeError("GROQ_API_KEY must be set in .env")
+    raise RuntimeError("GROQ_API_KEY must be set.")
+
+if RAG_MODEL_NAME != "BAAI/bge-m3":
+    raise RuntimeError(
+        "FixFlow requires BAAI/bge-m3 for its 1024-dimensional "
+        "Qdrant collection."
+    )
+
+
+# ============================================================
+# CLIENTS
+# ============================================================
 
 qdrant = QdrantClient(
     url=QDRANT_URL,
@@ -92,51 +113,123 @@ groq = OpenAI(
     base_url=GROQ_BASE_URL,
 )
 
-_embedding_model = None
+_embedding_client = None
 _collection_ready = False
 
 
 # ============================================================
-# EMBEDDINGS
+# REMOTE BGE-M3 EMBEDDINGS
 # ============================================================
 
-def _get_embedding_model():
-    global _embedding_model
+def _get_embedding_client():
+    """
+    Lazily initialize the Hugging Face Gradio client.
+    No embedding model is loaded into Render RAM.
+    """
+    global _embedding_client
 
-    if _embedding_model is None:
+    if _embedding_client is None:
         logger.info(
-            "Loading embedding model: %s",
-            RAG_MODEL_NAME,
-        )
-        _embedding_model = SentenceTransformer(
-            RAG_MODEL_NAME
+            "Connecting to remote BGE-M3 Space: %s",
+            HF_SPACE_ID,
         )
 
-    return _embedding_model
+        _embedding_client = Client(HF_SPACE_ID)
+
+    return _embedding_client
 
 
 def _embed(texts: list[str]) -> list[list[float]]:
-    vectors = _get_embedding_model().encode(
-        texts,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-        show_progress_bar=False,
+    """
+    Generate normalized 1024-dimensional BGE-M3 vectors
+    using the remote Hugging Face Space.
+    """
+
+    api_key = os.getenv("BGE_API_KEY", "").strip()
+
+    if not api_key:
+        raise RuntimeError(
+            "BGE_API_KEY is not configured."
+        )
+
+    if not texts:
+        return []
+
+    if isinstance(texts, str):
+        texts = [texts]
+
+    # The Hugging Face Space accepts one text per line.
+    # Replace internal newlines so each input produces one vector.
+    input_text = "\n".join(
+        str(text)
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .strip()
+        for text in texts
     )
 
-    return np.asarray(
-        vectors,
+    if not input_text.strip():
+        raise ValueError(
+            "Cannot generate embeddings for empty text."
+        )
+
+    result = _get_embedding_client().predict(
+        texts=input_text,
+        api_key=api_key,
+        api_name="/embed",
+    )
+
+    if isinstance(result, str):
+        result = json.loads(result)
+
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "Invalid response received from BGE-M3 Space."
+        )
+
+    if result.get("model") != RAG_MODEL_NAME:
+        raise RuntimeError(
+            f"Unexpected embedding model: {result.get('model')}"
+        )
+
+    if result.get("dimensions") != VECTOR_SIZE:
+        raise RuntimeError(
+            "BGE-M3 returned an unexpected embedding dimension."
+        )
+
+    vectors = np.asarray(
+        result["embeddings"],
         dtype=np.float32,
-    ).tolist()
+    )
+
+    expected_shape = (len(texts), VECTOR_SIZE)
+
+    if vectors.shape != expected_shape:
+        raise RuntimeError(
+            f"Expected embedding shape {expected_shape}, "
+            f"received {vectors.shape}."
+        )
+
+    if not np.isfinite(vectors).all():
+        raise RuntimeError(
+            "BGE-M3 returned non-finite embedding values."
+        )
+
+    return vectors.tolist()
 
 
 def warmup_embedding_model() -> None:
     """
-    Call once at application startup (done in main.py's lifespan) so the
-    first ticket does not pay for model loading, the first encode, or the
-    Qdrant collection check.
+    Preserve the existing startup function contract.
+
+    Does not download or load BGE-M3 into Render.
+    Only checks the Qdrant collection.
     """
-    _get_embedding_model()
-    _embed(["warm up"])
+    logger.info(
+        "Using remote embedding model: %s",
+        RAG_MODEL_NAME,
+    )
+
     ensure_collection()
 
 
@@ -177,7 +270,6 @@ def ensure_collection():
                 wait=True,
             )
         except Exception as exc:
-            # Indexes may already exist.
             logger.debug(
                 "Could not create payload index %s: %s",
                 field,
@@ -359,7 +451,6 @@ def index_document(
             )
         )
 
-    # Delete only this document for this tenant.
     delete_document_vectors(
         tenant_id=tenant_id,
         document_id=document_id,
@@ -404,7 +495,6 @@ def _build_context(hits: list[dict]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
-# Compatibility alias for the original Colab function name.
 def build_context(results: list[dict]) -> str:
     return _build_context(results)
 
@@ -598,15 +688,18 @@ def _is_insufficient(answer: str) -> bool:
 
 
 # ============================================================
-# SAFETY CHECK: IS THE REPLY SAFE TO SEND TO THE CUSTOMER?
+# SAFETY CHECK: CUSTOMER REPLY
 # ============================================================
 
-def reply_requires_internal_action(ticket_text: str, reply: str) -> bool:
+def reply_requires_internal_action(
+    ticket_text: str,
+    reply: str,
+) -> bool:
     """
     True = send the ticket to an agent.
-    Fails closed (errors or unclear output -> True), but a normal
-    CUSTOMER_ANSWER has enough room to appear.
+    Fails closed when the safety check cannot be completed.
     """
+
     if (
         APP_SELF_SERVICE_RE.search(reply)
         and not STAFF_ACTION_RE.search(reply)
@@ -668,11 +761,15 @@ def reply_requires_internal_action(ticket_text: str, reply: str) -> bool:
 
 
 # ============================================================
-# EVIDENCE CHECK: IS THE WHOLE ANSWER SUPPORTED BY THE DOCUMENTS?
+# EVIDENCE CHECK
 # ============================================================
 
-def _answer_is_supported(answer: str, context: str) -> bool:
-    """True only if the evidence supports the whole answer. Fails closed."""
+def _answer_is_supported(
+    answer: str,
+    context: str,
+) -> bool:
+    """True only if the evidence supports the whole answer."""
+
     started = time.perf_counter()
 
     try:
@@ -719,7 +816,6 @@ def _answer_is_supported(answer: str, context: str) -> bool:
         time.perf_counter() - started,
     )
 
-    # Check NOT_SUPPORTED first: it contains the word SUPPORTED.
     if "NOT_SUPPORTED" in text:
         return False
 
@@ -775,11 +871,11 @@ def answer_question(
     Retrieve tenant-scoped context and generate an answer.
 
     Optional keyword arguments:
-        retrieval_query  text used for the search (defaults to query)
-        min_score        override the retrieval score threshold
-        domain           optional support domain hint for the prompt
-        company_name     name used in the prompt (defaults to "the company")
-        verify_evidence  if True, run the evidence check on the answer
+        retrieval_query  text used for search (defaults to query)
+        min_score        override retrieval score threshold
+        domain           optional support domain hint
+        company_name     company name used in prompt
+        verify_evidence  whether to verify the generated answer
 
     Returns:
         {
@@ -787,8 +883,6 @@ def answer_question(
             "insufficient_evidence": bool,
             "citations": list
         }
-
-    Citation/source metadata is separate from the answer text.
     """
 
     if not query or not str(query).strip():
@@ -799,6 +893,7 @@ def answer_question(
         }
 
     clean_query_text = str(query).strip()
+
     retrieval_query = str(
         kwargs.get("retrieval_query") or clean_query_text
     ).strip()
@@ -810,7 +905,9 @@ def answer_question(
             retrieval_query,
             tenant_id,
             top_k,
-            min_score=float(kwargs.get("min_score", MIN_SCORE)),
+            min_score=float(
+                kwargs.get("min_score", MIN_SCORE)
+            ),
         )
     except Exception:
         logger.exception(
@@ -836,7 +933,9 @@ def answer_question(
         query=clean_query_text,
         context=context,
         domain=kwargs.get("domain"),
-        company_name=kwargs.get("company_name") or "the company",
+        company_name=(
+            kwargs.get("company_name") or "the company"
+        ),
     )
 
     started = time.perf_counter()
@@ -873,9 +972,6 @@ def answer_question(
             "citations": _citations_from_hits(hits),
         }
 
-    # Defensive cleanup: the prompt prohibits citations in answers.
-    # Remove common trailing source/citation markers if the model
-    # nevertheless adds them.
     answer = re.sub(
         r"\s*\[(?:\d+(?:\s*,\s*\d+)*)\]",
         "",

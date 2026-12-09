@@ -998,7 +998,8 @@ export default function Dashboard({ onNavigate }) {
       if (currentUser.role === "platform_admin") {
         const companyData = await apiRequest("/tenants");
         setCompanies(getList(companyData, ["companies", "tenants"]));
-        setTickets([]);setSelectedTicket(null);
+        setTickets([]);
+        setSelectedTicket(null);
 
         await Promise.all([
           loadPlatformMetrics(),
@@ -1024,7 +1025,7 @@ export default function Dashboard({ onNavigate }) {
       setError(err.message || "Unable to load dashboard.");
 
       if (!localStorage.getItem("access_token")) {
-        onNavigate?.("/login");
+        onNavigate?.("/login",true);
       }
     } finally {
       setLoading(false);
@@ -1230,6 +1231,7 @@ export default function Dashboard({ onNavigate }) {
       setError("Cannot delete this invitation because its ID is missing.");
       return;
     }
+    
 
     const email = invitation.email || "this invitation";
     const confirmed = window.confirm(
@@ -1414,7 +1416,7 @@ export default function Dashboard({ onNavigate }) {
     localStorage.removeItem("access_token");
     localStorage.removeItem("token_type");
     localStorage.removeItem("user");
-    onNavigate?.("/login");
+    onNavigate?.("/login", true);
   }
 
   if (loading) {
@@ -1474,7 +1476,7 @@ export default function Dashboard({ onNavigate }) {
         <button
           className="fx-brand"
           type="button"
-          onClick={() => onNavigate?.("/")}
+          onClick={() => setActiveTab("overview")}
           aria-label="Go to FixFlow homepage"
         >
           <span className="fx-brand-mark">F</span>
