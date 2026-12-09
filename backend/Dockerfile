@@ -8,7 +8,8 @@ ENV PYTHONUNBUFFERED=1
 
 COPY requirements.txt .
 
-RUN python -c "from pathlib import Path; p=Path('requirements.txt'); lines=p.read_text(encoding='utf-8').splitlines(); Path('/tmp/requirements.txt').write_text('\n'.join(line for line in lines if not line.strip().lower().startswith('pywin32=='))+'\n', encoding='utf-8')" \
+RUN python -c "from pathlib import Path; lines=Path('requirements.txt').read_text(encoding='utf-8').splitlines(); Path('/tmp/requirements.txt').write_text('\n'.join(line for line in lines if not line.strip().lower().startswith(('pywin32==','torch==')))+'\n', encoding='utf-8')" \
+    && pip install --no-cache-dir --default-timeout=300 --retries=10 --no-deps --index-url https://download.pytorch.org/whl/cpu torch==2.14.1 \
     && pip install --no-cache-dir --default-timeout=300 --retries=10 -r /tmp/requirements.txt
 
 COPY . .

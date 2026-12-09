@@ -5,7 +5,7 @@ import numpy as np
 from pathlib import Path
 from functools import lru_cache
 
-from ml_models.embedding_service import embedding_service
+from embedding_service import embedding_service
 
 
 MODEL_PATH = Path(__file__).resolve().parent / "priority_model.joblib"
